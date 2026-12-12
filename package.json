@@ -1,0 +1,14 @@
+
+{
+  "name": "mahjong-server",
+  "version": "1.0.0",
+  "description": "雀華オンライン対戦サーバー",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
+}
