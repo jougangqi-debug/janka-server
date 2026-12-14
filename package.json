@@ -1,15 +1,1 @@
-
-{
-  "name": "mahjong-server",
-  "version": "1.0.0",
-  "description": "雀華オンライン対戦サーバー",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.21.2",
-    "socket.io": "^4.8.1",
-    "pg": "^8.13.1"
-  }
-}
+{"name":"janka","version":"0.72.0","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.21.2","socket.io":"^4.8.1","pg":"^8.13.3","@electric-sql/pglite":"^0.3.14"}}

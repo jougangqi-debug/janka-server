@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS janka_users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),username text UNIQUE NOT NULL,password_hash text NOT NULL,tickets integer NOT NULL DEFAULT 100,is_admin boolean NOT NULL DEFAULT false);
+CREATE TABLE IF NOT EXISTS janka_characters(user_id uuid REFERENCES janka_users(id),character_id integer NOT NULL,PRIMARY KEY(user_id,character_id));
+CREATE TABLE IF NOT EXISTS janka_gifts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid REFERENCES janka_users(id),gift_type text,amount integer,character_id integer,title text,message text,created_at timestamptz DEFAULT now(),claimed boolean DEFAULT false,claimed_at timestamptz);
