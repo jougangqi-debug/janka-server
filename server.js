@@ -270,6 +270,7 @@ server.listen(process.env.PORT||3000,'0.0.0.0');
     try {
       await client.query("BEGIN");
 
+      await client.query("SELECT id FROM janka_users WHERE id=$1 FOR UPDATE", [req.user.id]);
       const result = await client.query(
         `SELECT * FROM janka_gifts
          WHERE user_id=$1 AND claimed=false
@@ -356,6 +357,19 @@ server.listen(process.env.PORT||3000,'0.0.0.0');
     res.json({ success: true, sent: result.rowCount });
   }));
 
+  api.post("/unlock", auth, wrap(async (req,res)=>{
+    const ids=req.body?.ids;
+    if(!Array.isArray(ids)||![1,10].includes(ids.length)||new Set(ids).size!==ids.length||ids.some(i=>!Number.isInteger(i)||i<0||i>=roster.length)) return res.status(400).json({error:"無効な雀士"});
+    const c=await db.connect();
+    try {
+      await c.query("BEGIN");
+      const u=(await c.query("SELECT tickets FROM janka_users WHERE id=$1 FOR UPDATE",[req.user.id])).rows[0];
+      if(!u||u.tickets<ids.length){await c.query("ROLLBACK");return res.status(409).json({error:"チケット不足"});}
+      for(const id of ids){const r=await c.query("INSERT INTO janka_characters(user_id,character_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[req.user.id,id]);if(!r.rowCount){await c.query("ROLLBACK");return res.status(409).json({error:"獲得済みの雀士です"});}}
+      await c.query("UPDATE janka_users SET tickets=tickets-$1 WHERE id=$2",[ids.length,req.user.id]);
+      await c.query("COMMIT");res.json({success:true});
+    }catch(e){await c.query("ROLLBACK");throw e;}finally{c.release();}
+  }));
   api.use((error, req, res, next) => {
     console.error("Janka API error:", error.code || error.name);
     res.status(500).json({ error: "サーバーエラー" });
@@ -363,5 +377,5 @@ server.listen(process.env.PORT||3000,'0.0.0.0');
 
   app.use("/api", api);
 
-  console.log("Janka v0.67 API loaded");
+  console.log("Janka v0.68 API loaded");
 })();
