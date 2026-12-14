@@ -35,3 +35,23 @@ io.on('connection',socket=>{
  socket.on('leaveRoom',leave);socket.on('disconnect',leave);
 });
 server.listen(process.env.PORT||3000,'0.0.0.0');
+
+// Supabase データベース接続テスト
+;(async () => {
+  const { Client } = require("pg");
+
+  const client = new Client({
+    connectionString: process.env.DATABASE_URL,
+    connectionTimeoutMillis: 10000
+  });
+
+  try {
+    await client.connect();
+    await client.query("SELECT 1");
+    console.log("Supabase connection successful!");
+  } catch (error) {
+    console.error("Supabase connection failed:", error.code || error.name);
+  } finally {
+    await client.end().catch(() => {});
+  }
+})();
