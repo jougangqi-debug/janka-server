@@ -55,3 +55,313 @@ server.listen(process.env.PORT||3000,'0.0.0.0');
     await client.end().catch(() => {});
   }
 })();
+
+
+// 雀華 v0.67 アカウント・プレゼント機能
+;(() => {
+  const crypto = require("crypto");
+  const { Pool } = require("pg");
+  const { promisify } = require("util");
+  const scrypt = promisify(crypto.scrypt);
+
+  const db = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 5,
+    connectionTimeoutMillis: 10000
+  });
+
+  const api = express.Router();
+
+  api.use((req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "OPTIONS") return res.sendStatus(204);
+    next();
+  });
+
+  api.use(express.json({ limit: "16kb" }));
+
+  const wrap = fn => (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch(next);
+
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function sign(value) {
+    const secret = process.env.SESSION_SECRET;
+    if (!secret || secret.length < 32) {
+      throw new Error("SESSION_SECRET is missing");
+    }
+    return crypto.createHmac("sha256", secret)
+      .update(value).digest("hex");
+  }
+
+  function token(id) {
+    const value = id + "." + (Date.now() + 604800000);
+    return value + "." + sign(value);
+  }
+
+  function equal(a, b) {
+    const x = Buffer.from(a);
+    const y = Buffer.from(b);
+    return x.length === y.length &&
+      crypto.timingSafeEqual(x, y);
+  }
+
+  const auth = wrap(async (req, res, next) => {
+    const raw = req.headers.authorization || "";
+    const parts = raw.replace(/^Bearer /, "").split(".");
+    const [id, expiry, signature] = parts;
+
+    if (parts.length !== 3 ||
+        !uuid.test(id) ||
+        !(Number(expiry) > Date.now()) ||
+        !equal(signature, sign(id + "." + expiry))) {
+      return res.status(401).json({ error: "ログインしてください" });
+    }
+
+    const result = await db.query(
+      "SELECT id, username, tickets, is_admin FROM janka_users WHERE id=$1",
+      [id]
+    );
+
+    if (!result.rows.length) return res.sendStatus(401);
+    req.user = result.rows[0];
+    next();
+  });
+
+  const attempts = new Map();
+
+  function limit(req, res, next) {
+    const key = req.ip;
+    const now = Date.now();
+
+    for (const [k, v] of attempts) {
+      if (v.until < now) attempts.delete(k);
+    }
+
+    const item = attempts.get(key) ||
+      { count: 0, until: now + 60000 };
+
+    item.count++;
+    attempts.set(key, item);
+
+    if (item.count > 10) {
+      return res.status(429).json({ error: "少し待ってから再試行してください" });
+    }
+    next();
+  }
+
+  api.post("/register", limit, wrap(async (req, res) => {
+    const { username, password } = req.body || {};
+
+    if (typeof username !== "string" ||
+        username.trim().length < 2 ||
+        username.length > 20 ||
+        typeof password !== "string" ||
+        password.length < 8 ||
+        password.length > 128) {
+      return res.status(400).json({ error: "入力内容を確認してください" });
+    }
+
+    sign("check");
+
+    const salt = crypto.randomBytes(16).toString("hex");
+    const hash = (await scrypt(password, salt, 64)).toString("hex");
+
+    const client = await db.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      const result = await client.query(
+        `INSERT INTO janka_users (username,password_hash)
+         VALUES ($1,$2)
+         RETURNING id,username,tickets,is_admin`,
+        [username.trim(), salt + ":" + hash]
+      );
+
+      const user = result.rows[0];
+      const starter = roster.findIndex(r => r[0] === "星菜");
+
+      await client.query(
+        `INSERT INTO janka_characters (user_id,character_id)
+         VALUES ($1,$2)`,
+        [user.id, starter]
+      );
+
+      await client.query("COMMIT");
+      res.json({ user, token: token(user.id) });
+
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (error.code === "23505") {
+        return res.status(409).json({ error: "使用済みの名前です" });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }));
+
+  api.post("/login", limit, wrap(async (req, res) => {
+    const { username, password } = req.body || {};
+
+    if (typeof username !== "string" ||
+        typeof password !== "string" ||
+        password.length > 128 ||
+        username.length > 20) {
+      return res.sendStatus(400);
+    }
+
+    const result = await db.query(
+      "SELECT * FROM janka_users WHERE username=$1",
+      [username.trim()]
+    );
+
+    const user = result.rows[0];
+    const [salt, hash] = user
+      ? user.password_hash.split(":")
+      : ["invalid", "invalid"];
+
+    const actual = (await scrypt(password, salt, 64)).toString("hex");
+
+    if (!user || !equal(actual, hash)) {
+      return res.status(401).json({ error: "名前またはパスワードが違います" });
+    }
+
+    delete user.password_hash;
+    res.json({ user, token: token(user.id) });
+  }));
+
+  api.get("/me", auth, wrap(async (req, res) => {
+    const result = await db.query(
+      "SELECT character_id FROM janka_characters WHERE user_id=$1",
+      [req.user.id]
+    );
+
+    res.json({
+      user: req.user,
+      characters: result.rows.map(r => r.character_id)
+    });
+  }));
+
+  api.get("/gifts", auth, wrap(async (req, res) => {
+    const result = await db.query(
+      `SELECT * FROM janka_gifts
+       WHERE user_id=$1 AND claimed=false
+       ORDER BY created_at DESC`,
+      [req.user.id]
+    );
+
+    res.json({ gifts: result.rows });
+  }));
+
+  api.post("/gifts/claim", auth, wrap(async (req, res) => {
+    const giftId = req.body?.giftId;
+
+    if (giftId !== "all" && !uuid.test(giftId || "")) {
+      return res.sendStatus(400);
+    }
+
+    const client = await db.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      const result = await client.query(
+        `SELECT * FROM janka_gifts
+         WHERE user_id=$1 AND claimed=false
+         AND ($2::uuid IS NULL OR id=$2::uuid)
+         ORDER BY id FOR UPDATE`,
+        [req.user.id, giftId === "all" ? null : giftId]
+      );
+
+      for (const gift of result.rows) {
+        if (gift.gift_type === "ticket") {
+          await client.query(
+            "UPDATE janka_users SET tickets=tickets+$1 WHERE id=$2",
+            [gift.amount, req.user.id]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO janka_characters (user_id,character_id)
+             VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+            [req.user.id, gift.character_id]
+          );
+        }
+
+        await client.query(
+          `UPDATE janka_gifts SET claimed=true,claimed_at=NOW()
+           WHERE id=$1`,
+          [gift.id]
+        );
+      }
+
+      await client.query("COMMIT");
+      res.json({ success: true, claimed: result.rows.length });
+
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }));
+
+  api.post("/admin/send", auth, wrap(async (req, res) => {
+    if (!req.user.is_admin) {
+      return res.status(403).json({ error: "管理者専用です" });
+    }
+
+    const {
+      userId, giftType, amount, characterId, title, message
+    } = req.body || {};
+
+    if (userId !== "all" && !uuid.test(userId || "")) {
+      return res.sendStatus(400);
+    }
+
+    if (!["ticket", "character"].includes(giftType)) {
+      return res.sendStatus(400);
+    }
+
+    if (giftType === "ticket" &&
+        (!Number.isInteger(amount) || amount < 1 || amount > 10000)) {
+      return res.sendStatus(400);
+    }
+
+    if (giftType === "character" &&
+        (!Number.isInteger(characterId) ||
+         characterId < 0 || characterId >= roster.length)) {
+      return res.sendStatus(400);
+    }
+
+    const result = await db.query(
+      `INSERT INTO janka_gifts
+       (user_id,gift_type,amount,character_id,title,message)
+       SELECT id,$1,$2,$3,$4,$5 FROM janka_users
+       WHERE ($6::uuid IS NULL OR id=$6::uuid)`,
+      [
+        giftType,
+        giftType === "ticket" ? amount : 1,
+        giftType === "character" ? characterId : null,
+        String(title || "運営からのプレゼント").slice(0,100),
+        String(message || "").slice(0,500),
+        userId === "all" ? null : userId
+      ]
+    );
+
+    res.json({ success: true, sent: result.rowCount });
+  }));
+
+  api.use((error, req, res, next) => {
+    console.error("Janka API error:", error.code || error.name);
+    res.status(500).json({ error: "サーバーエラー" });
+  });
+
+  app.use("/api", api);
+
+  console.log("Janka v0.67 API loaded");
+})();
